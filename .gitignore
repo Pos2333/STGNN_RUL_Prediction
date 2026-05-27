@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+*.egg-info/
+dist/
+build/
+
+# Jupyter Notebook
+.ipynb_checkpoints/
+
+# 虚拟环境
+rul_env/
+env/
+venv/
+
+# 数据文件（原始数据保留，处理后数据可选忽略）
+# data/processed/
+
+# 模型文件
+saved_models/*.pth
+
+# 日志
+logs/*.log
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# 敏感配置
+*.env
