@@ -146,7 +146,7 @@ def evaluate_lstm(test_loader, device, model_path='saved_models/lstm_best_FD001.
 # 3. 加载并评估 STGNN 模型
 # ============================================================
 def evaluate_stgnn(test_loader, edge_index, device,
-                   model_path='saved_models/stgnn_best_FD001.pth'):
+                   model_path='saved_models/stgnn_best_FD001.pt'):
     """
     加载 STGNN 最佳模型并在测试集上预测
 

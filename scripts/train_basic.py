@@ -278,7 +278,7 @@ def train(model, train_loader, val_loader, loss_fn, optimizer, edge_index, devic
             best_loss = val_loss
             patience_counter = 0
 
-            best_model_path = 'saved_models/stgnn_best_FD001.pth'
+            best_model_path = 'saved_models/stgnn_best_FD001.pt'
             torch.save({
                 'model_state_dict': model.state_dict(),
                 'best_loss': best_loss,
@@ -389,7 +389,7 @@ if __name__ == '__main__':
     print(f"  加载最佳模型...")
     print(f"{'='*60}")
 
-    best_checkpoint = torch.load('saved_models/stgnn_best_FD001.pth')
+    best_checkpoint = torch.load('saved_models/stgnn_best_FD001.pt')
     model.load_state_dict(best_checkpoint['model_state_dict'])
     print(f"  已加载最佳模型 (Epoch {best_checkpoint['epoch']+1}, "
           f"Val Loss: {best_checkpoint['best_loss']:.4f})")
@@ -402,4 +402,4 @@ if __name__ == '__main__':
     evaluate_metrics(y_pred, y_true, print_result=True)
 
     print(f"\n🎉 TODO 3 完成！STGNN 主线模型训练完毕。")
-    print(f"  最佳模型保存在: saved_models/stgnn_best_FD001.pth")
+    print(f"  最佳模型保存在: saved_models/stgnn_best_FD001.pt")

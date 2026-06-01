@@ -17,11 +17,8 @@ venv/
 # 数据文件（原始数据保留，处理后数据可选忽略）
 # data/processed/
 
-# 模型文件
-saved_models/*.pth
-
 # 日志
-logs/*.log
+logs/*.json
 
 # IDE
 .vscode/
