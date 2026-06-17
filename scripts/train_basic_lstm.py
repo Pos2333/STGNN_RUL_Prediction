@@ -23,6 +23,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 from torch.utils.data import TensorDataset, DataLoader
+from sklearn.model_selection import train_test_split
 
 # 添加项目根目录到 Python 路径
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -46,16 +47,19 @@ np.random.seed(RANDOM_SEED)
 # ============================================================
 # 1. 加载预处理好的数据
 # ============================================================
-def load_data(subset='FD001', processed_dir='data/processed'):
+def load_data(subset='FD001', processed_dir='data/processed', val_ratio=0.2):
     """
-    从 processed 目录加载预处理后的 .npz 数据
+    从 processed 目录加载预处理后的 .npz 数据，
+    并从训练集中切出 80/20 作为 train/val（防止数据泄露）
 
     参数:
-        subset: 数据集编号（TODO 2 仅用 FD001）
+        subset:         数据集编号（TODO 2 仅用 FD001）
         processed_dir: 预处理数据目录
+        val_ratio:      验证集比例
 
     返回:
-        (X_train, y_train), (X_test, y_test): 训练集和测试集的特征与标签
+        train_loader, val_loader: 训练和验证 DataLoader
+        (X_test, y_test):         测试集 tensor（用于最终评估）
     """
     train_path = os.path.join(processed_dir, f'{subset}_train.npz')
     test_path = os.path.join(processed_dir, f'{subset}_test.npz')
@@ -65,68 +69,52 @@ def load_data(subset='FD001', processed_dir='data/processed'):
     if not os.path.exists(test_path):
         raise FileNotFoundError(f"找不到测试数据: {test_path}，请先运行 data_processor.py 预处理数据")
 
-    # 加载 .npz 文件
+    # ---- 加载训练数据 ----
     train_data = np.load(train_path)
+    X = train_data['X']  # [n_samples, WINDOW_SIZE, NUM_FEATURES]
+    y = train_data['y']  # [n_samples]
+
+    # ---- 加载测试数据 ----
     test_data = np.load(test_path)
-
-    X_train = train_data['X']  # [n_samples, WINDOW_SIZE, NUM_FEATURES]
-    y_train = train_data['y']  # [n_samples]
-
-    X_test = test_data['X']    # [n_engines, WINDOW_SIZE, NUM_FEATURES]
-    y_test = test_data['y']    # [n_engines]
+    X_test_raw = test_data['X']  # [n_engines, WINDOW_SIZE, NUM_FEATURES]
+    y_test_raw = test_data['y']  # [n_engines]
 
     print(f"\n📂 数据加载完成 - {subset}")
-    print(f"  训练集: X={X_train.shape}, y={y_train.shape}")
-    print(f"  测试集: X={X_test.shape}, y={y_test.shape}")
+    print(f"  总训练样本: {len(X)}, 特征形状: {X.shape[1:]}")
+    print(f"  测试引擎数: {len(X_test_raw)}")
 
-    # 转为 torch tensor
+    # ---- 拆分训练集 / 验证集 (80/20) ----
+    X_train, X_val, y_train, y_val = train_test_split(
+        X, y, test_size=val_ratio, random_state=RANDOM_SEED, shuffle=True
+    )
+    print(f"  训练样本: {len(X_train)}, 验证样本: {len(X_val)}")
+
+    # ---- 转为 torch tensor ----
     X_train = torch.tensor(X_train, dtype=torch.float32)
     y_train = torch.tensor(y_train, dtype=torch.float32).view(-1, 1)
-    X_test = torch.tensor(X_test, dtype=torch.float32)
-    y_test = torch.tensor(y_test, dtype=torch.float32).view(-1, 1)
+    X_val = torch.tensor(X_val, dtype=torch.float32)
+    y_val = torch.tensor(y_val, dtype=torch.float32).view(-1, 1)
+    X_test = torch.tensor(X_test_raw, dtype=torch.float32)
+    y_test = torch.tensor(y_test_raw, dtype=torch.float32).view(-1, 1)
 
-    return (X_train, y_train), (X_test, y_test)
-
-
-# ============================================================
-# 2. 创建 DataLoader
-# ============================================================
-def create_dataloaders(X_train, y_train, X_test, y_test, batch_size=BATCH_SIZE):
-    """
-    将数据包装为 PyTorch DataLoader，方便批量训练
-
-    参数:
-        X_train, y_train: 训练数据
-        X_test, y_test:   测试数据
-        batch_size:       批次大小
-
-    返回:
-        train_loader, test_loader
-    """
+    # ---- 创建 DataLoader ----
     train_dataset = TensorDataset(X_train, y_train)
-    test_dataset = TensorDataset(X_test, y_test)
+    val_dataset = TensorDataset(X_val, y_val)
 
     train_loader = DataLoader(
-        train_dataset,
-        batch_size=batch_size,
-        shuffle=True,       # 训练时打乱数据
-        drop_last=False
+        train_dataset, batch_size=BATCH_SIZE, shuffle=True, drop_last=False
     )
-    test_loader = DataLoader(
-        test_dataset,
-        batch_size=batch_size,
-        shuffle=False,       # 测试时不打乱
-        drop_last=False
+    val_loader = DataLoader(
+        val_dataset, batch_size=BATCH_SIZE, shuffle=False, drop_last=False
     )
 
-    print(f"\n📦 DataLoader 创建完成")
-    print(f"  训练批次数: {len(train_loader)}, 批次大小: {batch_size}")
-    print(f"  测试批次数: {len(test_loader)}")
-    return train_loader, test_loader
+    print(f"📦 DataLoader: 训练批次 {len(train_loader)}, 验证批次 {len(val_loader)}")
+
+    return train_loader, val_loader, (X_test, y_test)
 
 
 # ============================================================
-# 3. 保存 checkpoint（用于暂停后恢复训练）
+# 2. 保存 checkpoint（用于暂停后恢复训练）
 # ============================================================
 def save_checkpoint(model, optimizer, epoch, best_loss, train_losses, val_losses,
                     filepath='saved_models/lstm_checkpoint.pt'):
@@ -257,7 +245,7 @@ def validate(model, dataloader, loss_fn, device):
 # ============================================================
 # 7. 主训练函数
 # ============================================================
-def train(model, train_loader, test_loader, loss_fn, optimizer, device,
+def train(model, train_loader, val_loader, loss_fn, optimizer, device,
           num_epochs=NUM_EPOCHS, patience=EARLY_STOP_PATIENCE,
           resume=False, checkpoint_path='saved_models/lstm_checkpoint.pt'):
     """
@@ -266,7 +254,7 @@ def train(model, train_loader, test_loader, loss_fn, optimizer, device,
     参数:
         model:          模型实例
         train_loader:   训练数据 DataLoader
-        test_loader:    测试数据 DataLoader
+        val_loader:     验证数据 DataLoader（从训练集切分的 80/20）
         loss_fn:        损失函数
         optimizer:      优化器
         device:         训练设备 (cuda / cpu)
@@ -306,7 +294,7 @@ def train(model, train_loader, test_loader, loss_fn, optimizer, device,
         train_loss = train_one_epoch(model, train_loader, loss_fn, optimizer, device)
 
         # ---- 验证阶段 ----
-        val_loss, y_pred, y_true = validate(model, test_loader, loss_fn, device)
+        val_loss, y_pred, y_true = validate(model, val_loader, loss_fn, device)
 
         # ---- 记录 ----
         train_losses.append(train_loss)
@@ -391,24 +379,27 @@ def save_training_log(train_losses, val_losses, subset='FD001'):
 # ============================================================
 # 9. 最终评估
 # ============================================================
-def final_evaluate(model, test_loader, loss_fn, device):
+def final_evaluate(model, X_test, y_test, loss_fn, device, batch_size=BATCH_SIZE):
     """
     在测试集上做最终评估，输出 RMSE 和 NASA Score
 
     参数:
         model:      训练好的模型
-        test_loader:测试 DataLoader
+        X_test:     测试集特征 tensor
+        y_test:     测试集标签 tensor
         loss_fn:    损失函数
         device:     设备
+        batch_size: 批次大小
     """
     print(f"\n{'='*60}")
     print(f"  📊 最终测试集评估")
     print(f"{'='*60}")
 
+    test_dataset = TensorDataset(X_test, y_test)
+    test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False, drop_last=False)
+
     val_loss, y_pred, y_true = validate(model, test_loader, loss_fn, device)
 
-    # 将截断后的预测复原（乘以比例因子，可选）
-    # 此处直接使用截断标签评估（与训练一致）
     evaluate_metrics(y_pred, y_true, print_result=True)
 
     return y_pred, y_true
@@ -428,9 +419,10 @@ if __name__ == '__main__':
     if device.type == 'cuda':
         print(f"  GPU: {torch.cuda.get_device_name(0)}")
 
-    # ---- 1. 加载数据 ----
-    (X_train, y_train), (X_test, y_test) = load_data(subset='FD001')
-    train_loader, test_loader = create_dataloaders(X_train, y_train, X_test, y_test)
+    # ---- 1. 加载数据（训练集内 80/20 切分 train/val） ----
+    train_loader, val_loader, (X_test, y_test) = load_data(
+        subset='FD001', val_ratio=0.2
+    )
 
     # ---- 2. 创建模型 ----
     model = BasicLSTM(
@@ -450,10 +442,10 @@ if __name__ == '__main__':
     print(f"  损失函数: CombinedLoss (MSE×{MSE_WEIGHT} + NASA×{NASA_SCORE_WEIGHT})")
     print(f"  优化器: Adam (lr={LEARNING_RATE})")
 
-    # ---- 4. 训练 ----
+    # ---- 4. 训练（在 val_loader 上做早停和选模型） ----
     # 设置 resume=True 可以从上次中断处继续训练
     model, train_losses, val_losses = train(
-        model, train_loader, test_loader, loss_fn, optimizer, device,
+        model, train_loader, val_loader, loss_fn, optimizer, device,
         num_epochs=NUM_EPOCHS,
         patience=EARLY_STOP_PATIENCE,
         resume=False,   # ← 改为 True 可恢复训练
@@ -471,6 +463,6 @@ if __name__ == '__main__':
     model.load_state_dict(best_checkpoint['model_state_dict'])
     print(f"  已加载最佳模型 (Epoch {best_checkpoint['epoch']+1}, Val Loss: {best_checkpoint['best_loss']:.4f})")
 
-    y_pred, y_true = final_evaluate(model, test_loader, loss_fn, device)
+    y_pred, y_true = final_evaluate(model, X_test, y_test, loss_fn, device)
 
     print(f"\n🎉 TODO 2 完成！LSTM 基线模型训练完毕。")
