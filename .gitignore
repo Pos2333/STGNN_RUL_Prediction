@@ -20,9 +20,6 @@ data/processed/
 # 日志
 logs/
 
-# 保存的模型（文件较大）
-saved_models/
-
 # IDE
 .vscode/
 .idea/
