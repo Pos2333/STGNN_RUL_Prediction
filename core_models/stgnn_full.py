@@ -171,16 +171,18 @@ class STGNN(nn.Module):
             nn.ReLU()  # RUL >= 0
         )
 
-    def forward(self, x, edge_index):
+    def forward(self, x, edge_index, return_feat=False):
         """
         前向传播
 
         参数:
-            x:          [B, W, 17]  输入特征（3个操作参数 + 14个传感器）
-            edge_index: [2, E]      图边索引（未 batch 的原始版本）
+            x:            [B, W, 17]  输入特征（3个操作参数 + 14个传感器）
+            edge_index:   [2, E]      图边索引（未 batch 的原始版本）
+            return_feat:  是否返回融合特征（用于 LMMD 迁移学习）
 
         返回:
-            output: [B, 1]  RUL 预测值
+            若 return_feat=False: output [B, 1]  RUL 预测值
+            若 return_feat=True:  (output [B, 1], fused_feat [B, 208])
         """
         B, W, _ = x.shape
 
@@ -236,6 +238,8 @@ class STGNN(nn.Module):
         # ============================================================
         output = self.fc(fused)  # [B, 1]
 
+        if return_feat:
+            return output, fused
         return output
 
 
