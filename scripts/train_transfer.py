@@ -31,7 +31,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from configs.config import (
     WINDOW_SIZE, NUM_FEATURES, BATCH_SIZE,
     LEARNING_RATE, NUM_EPOCHS, EARLY_STOP_PATIENCE,
-    RANDOM_SEED, MSE_WEIGHT, NASA_SCORE_WEIGHT, LMMD_LAMBDA,
+    RANDOM_SEED, MSE_WEIGHT, NASA_SCORE_WEIGHT, LMMD_LAMBDA, TGT_TASK_WEIGHT,
     MSTCN_NUM_CHANNELS, MSTCN_KERNEL_SIZES, MSTCN_DROPOUT,
     GAT_HIDDEN_DIM, GAT_HEADS, GAT_DROPOUT,
     TRANSFORMER_D_MODEL, TRANSFORMER_NHEAD, TRANSFORMER_NUM_LAYERS, TRANSFORMER_DROPOUT,
@@ -166,32 +166,36 @@ def load_checkpoint(model, optimizer, filepath='saved_models/transfer_checkpoint
 # ============================================================
 def train_one_epoch_transfer(model, src_loader, tgt_loader,
                              task_loss_fn, src_edge, tgt_edge, optimizer,
-                             device, lmmd_lambda=LMMD_LAMBDA):
+                             device, lmmd_lambda=LMMD_LAMBDA,
+                             tgt_task_weight=TGT_TASK_WEIGHT):
     """
-    迁移学习训练：源域做监督学习 + LMMD 对齐目标域
+    半监督迁移学习训练：源域 + 目标域都做监督学习，同时 LMMD 对齐特征
 
     训练策略：
       - 从源域和目标域各取一个 batch
       - 源域 batch: 计算任务损失（MSE + NASA）
-      - 目标域 batch: 计算 LMMD（不参与任务损失，因为没有标签）
-      - 总损失 = 任务损失 + λ × LMMD
+      - 目标域 batch: 同样计算任务损失（利用 C-MAPSS 提供的标签）
+      - 同时对两个域的中间特征计算 LMMD 进行子域对齐
+      - 总损失 = 源域任务损失 + w × 目标域任务损失 + λ × LMMD
 
     参数:
-        model:         STGNN 模型
-        src_loader:    源域 DataLoader
-        tgt_loader:    目标域 DataLoader
-        task_loss_fn:  任务损失函数（CombinedLoss）
-        src_edge:      源域图结构
-        tgt_edge:      目标域图结构
-        optimizer:     优化器
-        device:        设备
-        lmmd_lambda:   LMMD 损失权重
+        model:           STGNN 模型
+        src_loader:      源域 DataLoader
+        tgt_loader:      目标域 DataLoader
+        task_loss_fn:    任务损失函数（CombinedLoss）
+        src_edge:        源域图结构
+        tgt_edge:        目标域图结构
+        optimizer:       优化器
+        device:          设备
+        lmmd_lambda:     LMMD 损失权重
+        tgt_task_weight: 目标域任务损失权重（0 则退化为无监督 LMMD）
 
     返回:
-        avg_task_loss, avg_lmmd_loss, avg_total_loss
+        avg_task_loss_src, avg_task_loss_tgt, avg_lmmd_loss, avg_total_loss
     """
     model.train()
-    total_task_loss = 0.0
+    total_task_loss_src = 0.0
+    total_task_loss_tgt = 0.0
     total_lmmd_loss = 0.0
     total_loss_sum = 0.0
 
@@ -208,27 +212,34 @@ def train_one_epoch_transfer(model, src_loader, tgt_loader,
             src_iter = iter(src_loader)
             X_src, y_src = next(src_iter)
 
-        # ---- 取目标域 batch ----
+        # ---- 取目标域 batch（半监督：保留标签用于监督学习） ----
         try:
-            X_tgt, _ = next(tgt_iter)  # 目标域标签不用于训练
+            X_tgt, y_tgt = next(tgt_iter)
         except StopIteration:
             tgt_iter = iter(tgt_loader)
-            X_tgt, _ = next(tgt_iter)
+            X_tgt, y_tgt = next(tgt_iter)
 
         X_src = X_src.to(device)
         y_src = y_src.to(device)
         X_tgt = X_tgt.to(device)
+        y_tgt = y_tgt.to(device)
         src_edge_d = src_edge.to(device)
         tgt_edge_d = tgt_edge.to(device)
 
-        # ---- 源域前向（需要特征用于 LMMD） ----
+        # ---- 源域前向（需要预测值用于任务损失 + 特征用于 LMMD） ----
         y_pred_src, feat_src = model(X_src, src_edge_d, return_feat=True)
 
-        # ---- 目标域前向 ----
-        _, feat_tgt = model(X_tgt, tgt_edge_d, return_feat=True)
+        # ---- 目标域前向（同样需要预测值 + 特征） ----
+        y_pred_tgt, feat_tgt = model(X_tgt, tgt_edge_d, return_feat=True)
 
-        # ---- 任务损失（仅在源域上计算） ----
-        task_loss = task_loss_fn(y_pred_src, y_src)
+        # ---- 源域任务损失 ----
+        task_loss_src = task_loss_fn(y_pred_src, y_src)
+
+        # ---- 目标域任务损失（利用 C-MAPSS 提供的标签做监督学习） ----
+        task_loss_tgt = task_loss_fn(y_pred_tgt, y_tgt)
+
+        # ---- 总任务损失 ----
+        task_loss = task_loss_src + tgt_task_weight * task_loss_tgt
 
         # ---- LMMD 损失（对齐源域和目标域的特征分布） ----
         lmmd_val = lmmd_loss(feat_src, feat_tgt, y_src)
@@ -242,14 +253,16 @@ def train_one_epoch_transfer(model, src_loader, tgt_loader,
         torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
         optimizer.step()
 
-        total_task_loss += task_loss.item()
+        total_task_loss_src += task_loss_src.item()
+        total_task_loss_tgt += task_loss_tgt.item()
         total_lmmd_loss += lmmd_val.item()
         total_loss_sum += total_loss.item()
 
-    avg_task = total_task_loss / num_batches
+    avg_task_src = total_task_loss_src / num_batches
+    avg_task_tgt = total_task_loss_tgt / num_batches
     avg_lmmd = total_lmmd_loss / num_batches
     avg_total = total_loss_sum / num_batches
-    return avg_task, avg_lmmd, avg_total
+    return avg_task_src, avg_task_tgt, avg_lmmd, avg_total
 
 
 # ============================================================
@@ -306,18 +319,18 @@ def train_transfer(model, src_loader, tgt_loader, val_loader,
     patience_counter = 0
 
     print(f"\n{'='*60}")
-    print(f"  🚀 开始迁移学习训练")
+    print(f"  🚀 开始半监督迁移学习训练")
     print(f"  设备: {device}, 最大轮数: {num_epochs}, 早停: {patience}")
-    print(f"  LMMD 权重 λ: {lmmd_lambda}")
+    print(f"  LMMD 权重 λ: {lmmd_lambda}, 目标域任务权重 w: {TGT_TASK_WEIGHT}")
     print(f"{'='*60}")
 
     for epoch in range(start_epoch, num_epochs):
         epoch_start = time.time()
 
         # ---- 迁移训练 ----
-        task_loss, lmmd_val, total_loss = train_one_epoch_transfer(
+        task_loss_src, task_loss_tgt, lmmd_val, total_loss = train_one_epoch_transfer(
             model, src_loader, tgt_loader, task_loss_fn,
-            src_edge, tgt_edge, optimizer, device, lmmd_lambda
+            src_edge, tgt_edge, optimizer, device, lmmd_lambda, TGT_TASK_WEIGHT
         )
 
         # ---- 验证 ----
@@ -325,7 +338,7 @@ def train_transfer(model, src_loader, tgt_loader, val_loader,
             model, val_loader, task_loss_fn, src_edge, device
         )
 
-        train_losses.append(task_loss)
+        train_losses.append(task_loss_src + task_loss_tgt)
         val_losses.append(val_loss)
 
         epoch_time = time.time() - epoch_start
@@ -333,13 +346,15 @@ def train_transfer(model, src_loader, tgt_loader, val_loader,
         if (epoch + 1) % 5 == 0 or epoch == 0:
             rmse, score = evaluate_metrics(y_pred, y_true, print_result=False)
             print(f"  Epoch {epoch+1:3d}/{num_epochs} | "
-                  f"Task Loss: {task_loss:.4f} | LMMD: {lmmd_val:.4f} | "
-                  f"Val Loss: {val_loss:.4f} | RMSE: {rmse:.2f} | Score: {score:.1f} | "
+                  f"Src: {task_loss_src:.2f} | Tgt: {task_loss_tgt:.2f} | "
+                  f"LMMD: {lmmd_val:.4f} | "
+                  f"Val: {val_loss:.4f} | RMSE: {rmse:.2f} | Score: {score:.1f} | "
                   f"耗时: {epoch_time:.1f}s")
         else:
             print(f"  Epoch {epoch+1:3d}/{num_epochs} | "
-                  f"Task Loss: {task_loss:.4f} | LMMD: {lmmd_val:.4f} | "
-                  f"Val Loss: {val_loss:.4f} | "
+                  f"Src: {task_loss_src:.2f} | Tgt: {task_loss_tgt:.2f} | "
+                  f"LMMD: {lmmd_val:.4f} | "
+                  f"Val: {val_loss:.4f} | "
                   f"耗时: {epoch_time:.1f}s")
 
         # ---- 保存最佳模型 ----
