@@ -1,16 +1,17 @@
 # ============================================================
 # scripts/evaluate_2_v2.py —— 跨工况迁移实验分析（v2：无 Transformer）
 # ============================================================
-# TODO 5 动作2：对比"带迁移学习"与"不带迁移学习"的 STGNN (v2: MSTCN + GAT)
+# TODO 5 动作2：对比三种策略的 STGNN (v2: MSTCN + GAT)
 # 在 FD002、FD003、FD004 三个目标数据集上的预测性能
 # 消融实验表明无 Transformer 变体性能更优
 #
 # 对比方案：
-#   A. 无迁移: 用 FD001 训练的 STGNN 直接测试各目标域
-#   B. 有迁移: 用 FD001→目标域 迁移训练的 STGNN 测试
+#   A. 无迁移:      FD001 训练模型直接测试
+#   B. UDA 无监督:  仅源域监督 + LMMD 对齐
+#   C. 半监督:      源域+目标域监督 + LMMD 对齐
 #
 # 用法：
-#   python scripts/evaluate_2.py
+#   python scripts/evaluate_2_v2.py
 # ============================================================
 
 import os
@@ -140,7 +141,7 @@ def evaluate_on_subset(model, test_loader, edge_index, device, model_name):
 # ============================================================
 def run_evaluation(target_subsets=None):
     """
-    在所有目标数据集上对比无迁移 vs 有迁移 STGNN
+    在所有目标数据集上对比三种策略
 
     参数:
         target_subsets: 目标数据集列表，默认 ['FD002', 'FD003', 'FD004']
@@ -176,7 +177,22 @@ def run_evaluation(target_subsets=None):
             print(f"  ⚠️  未找到 {pretrain_path}，跳过")
             rmse_a, score_a = None, None
 
-        # ---- B. 有迁移：FD001→target 迁移模型 ----
+        # ---- B. UDA 无监督：FD001→target 迁移模型（仅 LMMD，不用目标域标签） ----
+        uda_path = f'saved_models/transfer_v2_uda_best_{target}.pt'
+        model_uda = build_model(device)
+
+        if os.path.exists(uda_path):
+            ckpt_u = torch.load(uda_path, map_location=device)
+            model_uda.load_state_dict(ckpt_u['model_state_dict'])
+            rmse_uda, score_uda = evaluate_on_subset(
+                model_uda, test_loader, edge_index, device,
+                f"UDA 无监督 (FD001→{target}, 仅LMMD)"
+            )
+        else:
+            print(f"  ⚠️  未找到 UDA 模型 {uda_path}，请先运行 train_transfer_v2_uda.py")
+            rmse_uda, score_uda = None, None
+
+        # ---- C. 半监督：FD001→target 迁移模型（源域+目标域监督 + LMMD） ----
         transfer_path = f'saved_models/transfer_v2_best_{target}.pt'
         model_transfer = build_model(device)
 
@@ -185,7 +201,7 @@ def run_evaluation(target_subsets=None):
             model_transfer.load_state_dict(ckpt_t['model_state_dict'])
             rmse_b, score_b = evaluate_on_subset(
                 model_transfer, test_loader, edge_index, device,
-                f"有迁移 (FD001→{target}, LMMD)"
+                f"半监督 (FD001→{target}, LMMD+目标域标签)"
             )
         else:
             print(f"  ⚠️  未找到迁移模型 {transfer_path}，请先运行 train_transfer.py")
@@ -194,27 +210,32 @@ def run_evaluation(target_subsets=None):
 
         results[target] = {
             'no_transfer': {'rmse': rmse_a, 'score': score_a},
-            'with_transfer': {'rmse': rmse_b, 'score': score_b},
+            'uda':          {'rmse': rmse_uda, 'score': score_uda},
+            'semi_supervised': {'rmse': rmse_b, 'score': score_b},
         }
 
     # ---- 打印汇总表格 ----
-    print(f"\n{'='*70}")
-    print(f"  📊 跨工况迁移实验汇总")
-    print(f"{'='*70}")
-    print(f"  {'数据集':<10} {'方法':<15} {'RMSE':>10} {'NASA Score':>15}")
-    print(f"  {'-'*50}")
+    print(f"\n{'='*80}")
+    print(f"  📊 跨工况迁移实验汇总（无迁移 vs UDA 无监督 vs 半监督）")
+    print(f"{'='*80}")
+    print(f"  {'数据集':<10} {'方法':<22} {'RMSE':>10} {'NASA Score':>15}")
+    print(f"  {'-'*57}")
 
     for target, res in results.items():
         if res['no_transfer']['rmse'] is not None:
-            print(f"  {target:<10} {'无迁移':<15} "
+            print(f"  {target:<10} {'无迁移':<22} "
                   f"{res['no_transfer']['rmse']:>10.2f} "
                   f"{res['no_transfer']['score']:>15.2f}")
-        if res['with_transfer']['rmse'] is not None:
-            print(f"  {target:<10} {'有迁移(LMMD)':<15} "
-                  f"{res['with_transfer']['rmse']:>10.2f} "
-                  f"{res['with_transfer']['score']:>15.2f}")
+        if res['uda']['rmse'] is not None:
+            print(f"  {target:<10} {'UDA 无监督(LMMD)':<22} "
+                  f"{res['uda']['rmse']:>10.2f} "
+                  f"{res['uda']['score']:>15.2f}")
+        if res['semi_supervised']['rmse'] is not None:
+            print(f"  {target:<10} {'半监督(LMMD+目标标签)':<22} "
+                  f"{res['semi_supervised']['rmse']:>10.2f} "
+                  f"{res['semi_supervised']['score']:>15.2f}")
 
-    print(f"{'='*70}")
+    print(f"{'='*80}")
 
     # ---- 保存结果到 JSON ----
     timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
@@ -228,9 +249,13 @@ def run_evaluation(target_subsets=None):
                 'rmse': float(res['no_transfer']['rmse']) if res['no_transfer']['rmse'] is not None else None,
                 'score': float(res['no_transfer']['score']) if res['no_transfer']['score'] is not None else None,
             },
-            'with_transfer': {
-                'rmse': float(res['with_transfer']['rmse']) if res['with_transfer']['rmse'] is not None else None,
-                'score': float(res['with_transfer']['score']) if res['with_transfer']['score'] is not None else None,
+            'uda': {
+                'rmse': float(res['uda']['rmse']) if res['uda']['rmse'] is not None else None,
+                'score': float(res['uda']['score']) if res['uda']['score'] is not None else None,
+            },
+            'semi_supervised': {
+                'rmse': float(res['semi_supervised']['rmse']) if res['semi_supervised']['rmse'] is not None else None,
+                'score': float(res['semi_supervised']['score']) if res['semi_supervised']['score'] is not None else None,
             },
         }
 
@@ -246,6 +271,6 @@ def run_evaluation(target_subsets=None):
 # ============================================================
 if __name__ == '__main__':
     print("=" * 60)
-    print(f"  🧪 跨工况迁移实验分析 (v2: 无 Transformer) —— TODO 5 动作2")
+    print(f"  🧪 跨工况迁移实验分析 (v2) —— 无迁移 vs UDA vs 半监督")
     print("=" * 60)
     run_evaluation()
