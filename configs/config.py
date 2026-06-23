@@ -102,6 +102,10 @@ FC_HIDDEN_DIM = 64                    # 最后全连接层维度
 # LMMD 损失权重（迁移学习时使用，TODO 5 才会用到）
 LMMD_LAMBDA = 0.1
 
+# 目标域任务损失权重（半监督迁移时，目标域 CombinedLoss 的系数）
+# 设为 0 则退化为无监督 LMMD；设为 1.0 则源域和目标域等权
+TGT_TASK_WEIGHT = 1.0
+
 # 损失函数权重
 MSE_WEIGHT = 0.5
 NASA_SCORE_WEIGHT = 0.5
