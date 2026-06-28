@@ -30,3 +30,7 @@ Thumbs.db
 
 # 敏感配置
 *.env
+
+# 羊的PDF
+*.pdf
+extracted_pdf/
