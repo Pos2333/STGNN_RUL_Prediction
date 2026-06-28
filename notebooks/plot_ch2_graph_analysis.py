@@ -7,6 +7,7 @@ import os, sys
 import matplotlib
 matplotlib.use('Agg')
 import numpy as np
+import pandas as pd
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 from scipy.stats import spearmanr
@@ -21,7 +22,7 @@ plt.rcParams['axes.unicode_minus'] = False
 
 PROJ_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJ_ROOT)
-from configs.config import NUM_SENSORS, GRAPH_THRESHOLD, RANDOM_SEED
+from configs.config import NUM_SENSORS, GRAPH_THRESHOLD, RANDOM_SEED, KEPT_SENSOR_INDICES
 np.random.seed(RANDOM_SEED)
 
 FIG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'figures')
@@ -36,11 +37,15 @@ SENSOR_CATEGORIES = {
     '旁通/冷却传感器':  ['BPR','htBleed','W31','W32'],
 }
 
-# === 加载数据 ===
+# === 加载数据（与 data_processor.py 一致：使用全部原始数据） ===
+RAW_DIR = os.path.join(PROJ_ROOT, 'data', 'raw')
 PROCESSED_DIR = os.path.join(PROJ_ROOT, 'data', 'processed')
-train_data = np.load(os.path.join(PROCESSED_DIR, 'FD001_train.npz'))
-sensor_data_all = train_data['X'][:, 14, 3:]  # [n_samples,14] 中间时刻
-print(f"数据就绪: {sensor_data_all.shape}")
+
+# 加载原始数据（与 data_processor.build_graph_structure 完全一致）
+# data_processor 使用全部原始样本（20,631行），而非窗口化后的单时间切片
+df = pd.read_csv(os.path.join(RAW_DIR, 'train_FD001.txt'), sep=r'\s+', header=None)
+sensor_data_all = df.iloc[:, KEPT_SENSOR_INDICES].values.astype(np.float32)
+print(f"数据就绪: {sensor_data_all.shape} (全部原始数据, 与 data_processor 一致)")
 
 # ======================== 图1: Spearman 热力图 ========================
 print("计算 Spearman 相关矩阵...")
@@ -57,11 +62,10 @@ ax.set_title('传感器 Spearman 秩相关系数矩阵 (FD001)', fontsize=16, fo
 ax.set_xlabel('传感器名称', fontsize=13, fontweight='bold')
 ax.set_ylabel('传感器名称', fontsize=13, fontweight='bold')
 plt.xticks(rotation=45, ha='right', fontsize=10); plt.yticks(rotation=0, fontsize=10)
-info_text = f'建边阈值 |ρ| > {GRAPH_THRESHOLD}\n强相关传感器对: {strong_pairs//2} 对'
-ax.text(0.97, 0.03, info_text, transform=ax.transAxes, fontsize=10,
-        verticalalignment='bottom', horizontalalignment='right',
-        bbox=dict(boxstyle='round,pad=0.5', facecolor='lightyellow', edgecolor='gray', alpha=0.9))
-plt.tight_layout()
+info_text = f'建边阈值 |ρ| > {GRAPH_THRESHOLD}　　强相关传感器对: {strong_pairs//2} 对'
+fig.text(0.5, -0.02, info_text, ha='center', fontsize=11, fontweight='bold',
+         bbox=dict(boxstyle='round,pad=0.5', facecolor='lightyellow', edgecolor='gray', alpha=0.9))
+plt.tight_layout(pad=2.5)
 fig.savefig(os.path.join(FIG_DIR, 'ch2_spearman_heatmap.png'), dpi=300, bbox_inches='tight', facecolor='white')
 plt.close(fig)
 print("图1 已保存: ch2_spearman_heatmap.png")
