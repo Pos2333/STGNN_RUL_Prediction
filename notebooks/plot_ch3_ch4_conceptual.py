@@ -178,54 +178,98 @@ draw_stgnn()
 
 # ======================== 图6: LMMD 子域对齐 vs 全局 MMD ========================
 def draw_lmmd():
+    """纯概念示意图：用椭圆 + 标注，避免看起来像真实数据散点"""
     np.random.seed(42)
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(18, 7))
 
-    subdomains = [(0,'#1F77B4','#D62728'),(1,'#17BECF','#FF7F0E'),(2,'#2CA02C','#BCBD22'),
-                  (3,'#9467BD','#E377C2'),(4,'#2C3E50','#7F8C8D')]
-    src_centers = {0:(2.0,4.5),1:(2.5,3.5),2:(3.0,2.5),3:(3.5,1.5),4:(4.0,0.8)}
-    shift = (2.0, 0.8)
-    sub_names = ['子域5: 健康\nRUL∈[100,125]','子域4: 轻度退化\nRUL∈[75,100]',
-                 '子域3: 中期退化\nRUL∈[50,75]','子域2: 严重退化\nRUL∈[25,50]',
-                 '子域1: 临近失效\nRUL∈[0,25]']
+    # 5个子域的颜色（统一调色板）
+    sub_colors = ['#E74C3C', '#E67E22', '#F1C40F', '#2ECC71', '#3498DB']
+    sub_names = ['临近失效\nRUL∈[0,25]', '严重退化\nRUL∈[25,50]',
+                 '中期退化\nRUL∈[50,75]', '轻度退化\nRUL∈[75,100]',
+                 '健康阶段\nRUL∈[100,125]']
 
-    # 左: 全局 MMD
-    ax1.set_xlim(0,10); ax1.set_ylim(0,6)
-    for idx,sc,tc in subdomains:
-        sx,sy=src_centers[idx]; tx,ty=sx+shift[0],sy+shift[1]
-        ax1.scatter(*(np.random.randn(60,2)*0.35+[sx,sy]).T,c=sc,alpha=0.55,s=30,edgecolors='white',linewidth=0.4)
-        ax1.scatter(*(np.random.randn(50,2)*0.35+[tx,ty]).T,c=tc,alpha=0.55,s=30,marker='^',edgecolors='white',linewidth=0.4)
-    for src,dst in [((2.0,4.5),(6.0,1.6)),((2.5,3.5),(5.5,2.3)),((3.0,2.5),(7.0,3.3))]:
-        ax1.annotate('',xy=dst,xytext=src,arrowprops=dict(arrowstyle='->',color='gray',lw=1.2,linestyle='--',alpha=0.45))
-    ax1.annotate('全局 MMD\n退化阶段混淆 [错误]',xy=(5.5,5.3),fontsize=12,fontweight='bold',color=C['red'],ha='center',
-                bbox=dict(boxstyle='round,pad=0.4',facecolor='#FDE8E8',edgecolor=C['red']))
-    ax1.set_title('全局 MMD 对齐 — 退化阶段错配',fontsize=14,fontweight='bold',color=C['red'],pad=12)
+    # 源域5个子域中心 + 目标域偏移
+    src_centers = [(2.0, 5.0), (2.5, 3.8), (3.0, 2.6), (3.5, 1.5), (4.0, 0.6)]
+    tgt_shift = (2.5, 1.2)
+
+    # ====== 左图：全局 MMD（概念椭圆表示分布云） ======
+    ax1.set_xlim(-0.5, 10.5); ax1.set_ylim(-0.5, 7)
+    ax1.set_title('全局 MMD 对齐\nGlobal MMD — 退化阶段混淆', fontsize=14,
+                  fontweight='bold', color=C['red'], pad=14)
+
+    # 画源域和目标域的分布椭圆（半透明大椭圆覆盖整个域）
+    from matplotlib.patches import Ellipse
+    # 源域整体椭圆
+    src_all = Ellipse((3.0, 3.0), width=4.5, height=5.5, angle=15,
+                      facecolor='#3498DB', edgecolor='#2980B9', alpha=0.12, linewidth=2, linestyle='--')
+    ax1.add_patch(src_all)
+    # 目标域整体椭圆
+    tgt_all = Ellipse((5.5, 4.2), width=4.5, height=5.5, angle=15,
+                      facecolor='#E74C3C', edgecolor='#C0392B', alpha=0.12, linewidth=2, linestyle='--')
+    ax1.add_patch(tgt_all)
+
+    # 画各子域椭圆
+    for i, (color, (sx, sy)) in enumerate(zip(sub_colors, src_centers)):
+        tx, ty = sx + tgt_shift[0], sy + tgt_shift[1]
+        for (x, y), _domain, alpha in [((sx, sy), 'src', 0.35), ((tx, ty), 'tgt', 0.35)]:
+            ell = Ellipse((x, y), width=1.2, height=0.7, angle=-20,
+                         facecolor=color, edgecolor='white', alpha=alpha, linewidth=1.5)
+            ax1.add_patch(ell)
+        # 子域内标签
+        ax1.text(sx, sy + 0.55, sub_names[i], ha='center', fontsize=6.5,
+                fontweight='bold', color=color)
+
+    # 错误对齐箭头（健康阶段 → 临近失效）
+    wrong_arrows = [((2.0, 5.0), (6.5, 1.8)), ((3.5, 1.5), (5.0, 5.5))]
+    for src, dst in wrong_arrows:
+        ax1.annotate('', xy=dst, xytext=src,
+                    arrowprops=dict(arrowstyle='->', color='gray', lw=1.8, linestyle='--', alpha=0.5,
+                                   connectionstyle='arc3,rad=0.3'))
+
+    ax1.text(5.0, 6.5, '将不同退化阶段的\n样本错误拉近', ha='center', fontsize=10,
+            color=C['red'], fontweight='bold',
+            bbox=dict(boxstyle='round,pad=0.4', facecolor='#FDE8E8', edgecolor=C['red'], alpha=0.9))
     ax1.set_xticks([]); ax1.set_yticks([])
 
-    # 右: LMMD
-    ax2.set_xlim(0,10); ax2.set_ylim(0,6)
-    for idx,sc,tc in subdomains:
-        sx,sy=src_centers[idx]; tx,ty=sx+shift[0],sy+shift[1]
-        ax2.scatter(*(np.random.randn(60,2)*0.35+[sx,sy]).T,c=sc,alpha=0.55,s=30,edgecolors='white',linewidth=0.4)
-        ax2.scatter(*(np.random.randn(50,2)*0.35+[tx,ty]).T,c=tc,alpha=0.55,s=30,marker='^',edgecolors='white',linewidth=0.4)
-        ax2.annotate('',xy=((sx+tx)/2,(sy+ty)/2),xytext=(sx,sy),
-                    arrowprops=dict(arrowstyle='->',color=sc,lw=2.5,alpha=0.65))
-        ax2.text((sx+tx)/2+0.3,(sy+ty)/2+0.2,sub_names[idx],fontsize=6.2,ha='center',va='bottom',fontweight='bold',
-                bbox=dict(boxstyle='round,pad=0.15',facecolor='white',edgecolor=sc,alpha=0.85))
-    ax2.annotate('LMMD\n局部分布对齐 [正确]',xy=(5.5,5.3),fontsize=12,fontweight='bold',color=C['green'],ha='center',
-                bbox=dict(boxstyle='round,pad=0.4',facecolor='#E8F8F5',edgecolor=C['green']))
-    ax2.set_title('LMMD 子域对齐 — 退化阶段匹配',fontsize=14,fontweight='bold',color=C['green'],pad=12)
+    # ====== 右图：LMMD 子域对齐（同一颜色子域内对齐） ======
+    ax2.set_xlim(-0.5, 10.5); ax2.set_ylim(-0.5, 7)
+    ax2.set_title('LMMD 子域对齐\nLMMD — 退化阶段匹配', fontsize=14,
+                  fontweight='bold', color=C['green'], pad=14)
+
+    for i, (color, (sx, sy)) in enumerate(zip(sub_colors, src_centers)):
+        tx, ty = sx + tgt_shift[0], sy + tgt_shift[1]
+        # 源域和目标域的子域椭圆
+        for (x, y), _domain, alpha in [((sx, sy), 'src', 0.4), ((tx, ty), 'tgt', 0.4)]:
+            ell = Ellipse((x, y), width=1.2, height=0.7, angle=-20,
+                         facecolor=color, edgecolor='white', alpha=alpha, linewidth=1.5)
+            ax2.add_patch(ell)
+        # 子域内对齐箭头（同色）
+        ax2.annotate('', xy=((sx+tx)/2, (sy+ty)/2), xytext=(sx, sy),
+                    arrowprops=dict(arrowstyle='->', color=color, lw=3, alpha=0.7))
+        # 子域名标签
+        ax2.text((sx+tx)/2 + 0.25, (sy+ty)/2 + 0.4, sub_names[i], ha='center',
+                fontsize=6.5, fontweight='bold', color=color)
+
+    ax2.text(5.0, 6.5, '仅在相同退化阶段内\n进行局部分布匹配', ha='center', fontsize=10,
+            color=C['green'], fontweight='bold',
+            bbox=dict(boxstyle='round,pad=0.4', facecolor='#E8F8F5', edgecolor=C['green'], alpha=0.9))
     ax2.set_xticks([]); ax2.set_yticks([])
 
+    # 全局图例
     fig.legend(handles=[
-        mlines.Line2D([],[],marker='o',color='w',markerfacecolor=C['dark'],markersize=10,label='源域 (FD001)'),
-        mlines.Line2D([],[],marker='^',color='w',markerfacecolor=C['red'],markersize=10,label='目标域 (FD002~4)'),
-    ],loc='lower center',ncol=2,fontsize=10.5,framealpha=0.9)
-    fig.suptitle('分布对齐策略对比: 全局 MMD vs LMMD 子域对齐',fontsize=15,fontweight='bold',y=1.03)
+        mpatches.Patch(color='#3498DB', alpha=0.3, label='源域分布 (FD001)'),
+        mpatches.Patch(color='#E74C3C', alpha=0.3, label='目标域分布 (FD002~4)'),
+    ], loc='lower center', ncol=2, fontsize=10.5, framealpha=0.9)
+
+    fig.suptitle('分布对齐策略对比: 全局 MMD vs LMMD 子域对齐（概念示意图）',
+                 fontsize=15, fontweight='bold', y=1.03)
+    fig.text(0.5, -0.01, '注: 椭圆表示特征分布云, 颜色表示退化阶段, 箭头表示对齐方向',
+             ha='center', fontsize=9, fontstyle='italic', color=C['gray'])
+
     plt.tight_layout()
-    fig.savefig(os.path.join(FIG_DIR,'ch4_lmmd_vs_mmd.png'),dpi=300,bbox_inches='tight',facecolor='white')
+    fig.savefig(os.path.join(FIG_DIR, 'ch4_lmmd_vs_mmd.png'), dpi=300, bbox_inches='tight', facecolor='white')
     plt.close(fig)
-    print("图6 已保存: ch4_lmmd_vs_mmd.png")
+    print("图6 已保存: ch4_lmmd_vs_mmd.png (概念椭圆版)")
 
 draw_lmmd()
 
