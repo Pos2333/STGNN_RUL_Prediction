@@ -318,7 +318,138 @@ Legend at top-right: color-coded module types (Input=gray, Temporal=orange, Spat
 
 **说明文段**: 图4-1以概念椭圆对比了全局MMD与LMMD子域对齐两种策略。左图（全局MMD）：5个不同颜色的退化子域椭圆（红→橙→黄→绿→蓝，对应RUL从低到高），源域和目标域各一组，虚线箭头错误地将不同颜色的子域拉近（如将健康阶段蓝色椭圆与临近失效阶段红色椭圆匹配），标注"退化阶段混淆"。右图（LMMD）：相同颜色编码，但实线箭头仅在相同颜色（同一退化阶段）内进行局部分布匹配，标注"退化阶段匹配"。顶部总标题，底部图例说明椭圆表示特征分布云。此图为概念示意图，非真实数据图。
 
----
+### 🔧 伪代码: MMD 基础距离度量
+
+```
+Algorithm: Maximum Mean Discrepancy (MMD)
+Input:  Z_s ∈ R^{N_s×D}     ▷ Source domain features (e.g., fused_feat)
+        Z_t ∈ R^{N_t×D}     ▷ Target domain features
+Params: kernel_mul=2.0, kernel_num=5  ▷ Multi-bandwidth RBF kernel
+Output: mmd ∈ R              ▷ Distribution discrepancy (lower = more similar)
+
+ 1:  // ==== Step 1: Compute pairwise L2 distance matrix ====
+ 2:  Z ← Concat(Z_s, Z_t)                               ▷ [N_s+N_t, D]
+ 3:  L2² ← ||Z_i - Z_j||²  for all i,j                   ▷ [N_s+N_t, N_s+N_t]
+ 4:
+ 5:  // ==== Step 2: Multi-bandwidth Gaussian kernel matrix ====
+ 6:  σ²_base ← Σ(L2²) / ((N_s+N_t)² - (N_s+N_t))        ▷ Median distance heuristic
+ 7:  K ← zeros(N_s+N_t, N_s+N_t)
+ 8:  for m = 0 to kernel_num-1 do
+ 9:    σ²_m ← σ²_base × (kernel_mul)^m                    ▷ Scaled bandwidth
+10:    K ← K + exp(-L2² / (σ²_m + ε))                     ▷ Sum of Gaussian kernels
+11:
+12:  // ==== Step 3: MMD² = E[k(x,x')] + E[k(y,y')] - 2·E[k(x,y)] ====
+13:  K_ss ← K[0:N_s, 0:N_s]                              ▷ Source-source block
+14:  K_tt ← K[N_s:, N_s:]                                 ▷ Target-target block
+15:  K_st ← K[0:N_s, N_s:]                                ▷ Source-target block
+16:  mmd ← mean(K_ss) + mean(K_tt) - mean(K_st) - mean(K_st^T)
+17:  return max(mmd, 0)                                   ▷ Ensure non-negative
+```
+
+### 🔧 伪代码: LMMD 局部最大均值差异
+
+```
+Algorithm: Local Maximum Mean Discrepancy (LMMD)
+Input:  feat_s ∈ R^{N_s×D}   ▷ Source fused features
+        feat_t ∈ R^{N_t×D}   ▷ Target fused features
+        y_s ∈ R^{N_s}         ▷ Source RUL labels (for subdomain partitioning)
+Params: C = 5                 ▷ Number of subdomains
+Output: lmmd ∈ R              ▷ Averaged subdomain-level MMD
+
+ 1:  // ==== Step 1: Quantile-based subdomain boundaries ====
+ 2:  y_sorted ← sort(y_s)                                ▷ Sort RUL labels ascending
+ 3:  boundaries ← []                                      ▷ C-1 boundary values
+ 4:  for c = 1 to C-1 do
+ 5:    idx ← floor(N_s × c / C)
+ 6:    boundaries.append(y_sorted[idx])
+ 7:
+ 8:  // ==== Step 2: Per-subdomain MMD computation ====
+ 9:  mmd_sum ← 0.0; valid ← 0
+10:  for c = 0 to C-1 do
+11:    // Determine subdomain range in source labels
+12:    if c == 0:
+13:      mask ← (y_s ≤ boundaries[0])                     ▷ Subdomain 1: lowest RUL
+14:    elif c == C-1:
+15:      mask ← (y_s > boundaries[C-2])                   ▷ Subdomain C: highest RUL
+16:    else:
+17:      mask ← (y_s > boundaries[c-1]) ∧ (y_s ≤ boundaries[c])
+18:
+19:    // Skip if too few samples (avoid unstable kernel estimation)
+20:    if sum(mask) < 3: continue
+21:
+22:    feat_sub ← feat_s[mask]                             ▷ Source features in subdomain c
+23:    mmd_sum ← mmd_sum + MMD(feat_sub, feat_t)           ▷ Align subdomain c ↔ all target
+24:    valid ← valid + 1
+25:
+26:  if valid == 0: return 0.0
+27:  return mmd_sum / valid                                ▷ Average over valid subdomains
+```
+
+### 🔧 伪代码: LMMD 迁移学习训练循环
+
+```
+Algorithm: Transfer Learning Training (UDA + Semi-Supervised variants)
+Input:  Pretrained model M₀ (from FD001)
+        D_s = {(X_sⁱ, y_sⁱ)}  ▷ Source domain (FD001, labeled)
+        D_t = {(X_tʲ, y_tʲ)}  ▷ Target domain (FD002/3/4, labels optional)
+        edge_s, edge_t        ▷ Sensor graph structures
+Params: λ = 0.1               ▷ LMMD loss weight
+        w = 0.0 or 1.0        ▷ Target task weight (0=UDA, 1=Semi-Sup)
+Output: Fine-tuned model M
+
+ 1:  M ← M₀                                             ▷ Initialize from FD001 pretrained
+ 2:  opt ← Adam(M.parameters, lr=0.001)
+ 3:  sched ← ReduceLROnPlateau(opt, patience=5, factor=0.5)
+ 4:  best_loss ← ∞; patience_cnt ← 0
+ 5:
+ 6:  for epoch = 1 to N_EPOCHS do
+ 7:    // ==== Training Phase ====
+ 8:    M.train()
+ 9:    for each mini-batch (X_s_b, y_s_b), (X_t_b, y_t_b) do
+10:      // Forward pass — extract predictions and fused features
+11:      ŷ_s, feat_s ← M(X_s_b, edge_s, return_feat=True)  ▷ Source predictions + features
+12:      ŷ_t, feat_t ← M(X_t_b, edge_t, return_feat=True)  ▷ Target predictions + features
+13:
+14:      // Task loss
+15:      L_task ← 0.5·MSE(ŷ_s, y_s) + 0.5·Score(ŷ_s, y_s)  ▷ Source always supervised
+16:      if w > 0:                                          ▷ Semi-supervised variant
+17:        L_task ← L_task + w·[0.5·MSE(ŷ_t, y_t) + 0.5·Score(ŷ_t, y_t)]
+18:
+19:      // LMMD alignment loss (bidirectional)
+20:      L_lmmd_s2t ← LMMD(feat_s, feat_t, y_s)              ▷ Source subdomains → target
+21:      L_lmmd_t2s ← LMMD(feat_t, feat_s, y_t)              ▷ Target subdomains → source
+22:      L_lmmd ← (L_lmmd_s2t + L_lmmd_t2s) / 2.0
+23:
+24:      // Total loss
+25:      L_total ← L_task + λ · L_lmmd
+26:
+27:      // Backward
+28:      opt.zero_grad()
+29:      L_total.backward()
+30:      clip_grad_norm(M.parameters, max_norm=1.0)          ▷ Prevent gradient explosion
+31:      opt.step()
+32:
+33:    // ==== Validation Phase ====
+34:    M.eval()
+35:    L_val ← evaluate_task_loss(M, D_t_val, edge_t)        ▷ Target domain validation
+36:    sched.step(L_val)
+37:
+38:    // ==== Early Stopping ====
+39:    if L_val < best_loss:
+40:      best_loss ← L_val; patience_cnt ← 0
+41:      save_checkpoint(M)                                  ▷ Save best model
+42:    else:
+43:      patience_cnt ← patience_cnt + 1
+44:      if patience_cnt ≥ EARLY_STOP_PATIENCE: break
+45:
+46:  return M  ▷ Fine-tuned model adapted to target domain
+
+Key distinction:
+  - UDA (w=0):     Target labels NOT used for task loss; alignment purely via LMMD.
+  - Semi-Sup (w=1): Target labels ALSO used for task loss (equal weight to source).
+  - Bidirectional LMMD: Both s→t and t→s alignments prevent asymmetric drift.
+  - Gradient clipping: Essential due to combined MSE + Score + LMMD gradients.
+```
 
 ### 🎨 生图 Prompt
 
